@@ -149,5 +149,7 @@ public final class Model {
         public int[] outcomeCounts = new int[Outcome.values().length];
         public int nOutside, nTwoOnOne;
         public String matchCode = "";
+        /** 0.25秒ごとの攻勢（0=A, 1=B, -1=どちらでもない）。検証用。 */
+        public byte[] phase;
     }
 }

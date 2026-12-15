@@ -148,6 +148,7 @@ public final class Engine {
             }
             for (int t = 0; t < T; t++) { if (phase[t] == TEAM_A) res.aAttackSec += DT; else if (phase[t] == TEAM_B) res.bAttackSec += DT; }
         }
+        res.phase = phase;
 
         // ---- 相手チームの選手ペアごとの電波 → 推定距離 ----
         List<int[]> pairs = new ArrayList<>();

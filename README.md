@@ -103,6 +103,7 @@ app/src/main/java/app/matchup/soccer/
     Demo.java             デモ試合の生成
 tools/RunDemo.java        解析エンジンをパソコンで確かめるためのプログラム
 tools/VirtualTest.java    走る人をまねて仮想実験を確かめるプログラム
+tools/Experiment.java     仮想空間での検証実験（誤差なし／ありのセンサーで記録した仮想試合を比べる）
 ```
 
 解析エンジンだけをパソコンで動かすには（Java 17 以上）：

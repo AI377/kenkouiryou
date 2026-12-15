@@ -14,7 +14,26 @@ import static app.matchup.soccer.analysis.Model.*;
 public final class Demo {
     private Demo() {}
 
-    public static final class Data { public final List<PlayerLog> logs = new ArrayList<>(); public final Field field = new Field(); }
+    public static final class Data {
+        public final List<PlayerLog> logs = new ArrayList<>(); public final Field field = new Field();
+        // 検証用の「正解」：本当の位置（0.25秒ごと、m）と、本当にボールを持っていたチーム
+        public float[][] trueX, trueY; public byte[] possession; public double[] pressTrait;
+    }
+
+    /** センサーの誤差の大きさ（検証実験で変える）。初期値はデモ試合と同じ。 */
+    public static final class Noise {
+        public double rssiSigma = 3.0, shadowProb = 0.35, shadowMin = 5, shadowRange = 7, dropProb = 0.05;
+        public double gpsSigma = 0.8, gpsBiasStep = 0.15, gpsBiasMax = 3, speedSigma = 0.15, bearingSigma = 4;
+        /** 機種による電波の強さの差（送信・受信それぞれ、dBの標準偏差）。0なら全員同じ機種。 */
+        public double deviceSigma = 0;
+        public static Noise perfect() {
+            Noise n = new Noise();
+            n.rssiSigma = 0; n.shadowProb = 0; n.dropProb = 0; n.gpsSigma = 0; n.gpsBiasStep = 0; n.gpsBiasMax = 0; n.speedSigma = 0; n.bearingSigma = 0;
+            return n;
+        }
+    }
+
+    public static Data generate(long seed, int minutesPerHalf) { return generate(seed, minutesPerHalf, new Noise()); }
 
     // 背番号, 役割, 前後位置(自陣ゴールからの割合), 左右位置(m)
     private static final int[] NUM = {1, 2, 3, 4, 5, 6, 8, 10, 7, 9, 11};
@@ -34,7 +53,7 @@ public final class Demo {
             {0.5, 0.6, 0.8, 0.7, 0.5, 0.6, 0.6, 0.9, 0.7, 0.6, 0.5},
             {0.5, 0.5, 0.6, 0.9, 0.6, 0.7, 0.7, 0.5, 0.6, 0.8, 0.7}};
 
-    public static Data generate(long seed, int minutesPerHalf) {
+    public static Data generate(long seed, int minutesPerHalf, Noise nz) {
         final double L = 105, W = 68, dt = 0.25;
         final double tx = -60, pathN = 2.2;
         final Random rnd = new Random(seed);
@@ -56,6 +75,7 @@ public final class Demo {
         float[][] PX = new float[N][T], PY = new float[N][T], PVX = new float[N][T], PVY = new float[N][T], PA = new float[N][T];
 
         int poss = TEAM_A; double possTimer = 10, bx = L / 2, by = W / 2;
+        byte[] possLog = new byte[T];
         for (int t = 0; t < T; t++) {
             if (t == halfTick) { // ハーフタイム：陣地を入れ替えて中央から再開
                 poss = TEAM_B; possTimer = 10; bx = L / 2; by = W / 2;
@@ -70,6 +90,7 @@ public final class Demo {
             bx += dP * (0.4 + rnd.nextDouble() * 3.2) * dt + (L / 2 - bx) * 0.06 * dt + rnd.nextGaussian() * 0.6;
             by += rnd.nextGaussian() * 1.2;
             bx = clamp(bx, 4, L - 4); by = clamp(by, 4, W - 4);
+            possLog[t] = (byte) poss;
 
             for (int i = 0; i < N; i++) {
                 int T_ = team[i], s = slot[i], d = dirOf(T_, t, halfTick);
@@ -116,6 +137,9 @@ public final class Demo {
         }
 
         Data out = new Data();
+        out.trueX = PX; out.trueY = PY; out.possession = possLog;
+        out.pressTrait = new double[N];
+        for (int i = 0; i < N; i++) out.pressTrait[i] = PRESS[team[i]][slot[i]];
         final double k = 111320.0, lat0 = 34.7000, lon0 = 135.5000, cos = Math.cos(Math.toRadians(lat0));
         out.field.g1Lat = lat0 + (W / 2) / k; out.field.g1Lon = lon0;
         out.field.g2Lat = lat0 + (W / 2) / k; out.field.g2Lon = lon0 + L / (k * cos);
@@ -123,6 +147,11 @@ public final class Demo {
         out.field.secondHalfStartMin = minutesPerHalf;
 
         boolean[][] shadow = new boolean[N][N];
+        double[] txOff = new double[N], rxOff = new double[N];
+        if (nz.deviceSigma > 0) { // 別の乱数を使い、他の値の並びは変えない
+            Random dev = new Random(seed * 31 + 7);
+            for (int i = 0; i < N; i++) { txOff[i] = dev.nextGaussian() * nz.deviceSigma; rxOff[i] = dev.nextGaussian() * nz.deviceSigma; }
+        }
         for (int i = 0; i < N; i++) {
             PlayerLog l = new PlayerLog();
             l.matchCode = "DEMO"; l.team = team[i]; l.number = NUM[slot[i]]; l.role = ROLE[slot[i]]; l.startMs = start;
@@ -135,20 +164,21 @@ public final class Demo {
                 PlayerLog l = out.logs.get(i);
                 for (int j = 0; j < N; j++) {
                     if (j == i) continue;
-                    if (rnd.nextDouble() < 0.12) shadow[i][j] = rnd.nextDouble() < 0.35;
+                    if (rnd.nextDouble() < 0.12) shadow[i][j] = rnd.nextDouble() < nz.shadowProb;
                     double d = Math.max(0.3, Math.hypot(PX[i][t] - PX[j][t], PY[i][t] - PY[j][t]));
-                    if (rnd.nextDouble() < 0.05) continue; // 取りこぼし
-                    double r = tx - 10 * pathN * Math.log10(d) + rnd.nextGaussian() * 3.0 - (shadow[i][j] ? 5 + rnd.nextDouble() * 7 : 0);
+                    if (rnd.nextDouble() < nz.dropProb) continue; // 取りこぼし
+                    double r = tx - 10 * pathN * Math.log10(d) + rnd.nextGaussian() * nz.rssiSigma - (shadow[i][j] ? nz.shadowMin + rnd.nextDouble() * nz.shadowRange : 0);
+                    r += txOff[j] + rxOff[i];
                     if (r < -96) continue;
                     l.rT.add(ms); l.rPeer.add(team[j] * 100 + NUM[slot[j]]); l.rRssi.add((float) r);
                 }
                 float am = PA[i][t] + (float) Math.abs(rnd.nextGaussian() * 0.3);
                 l.aT.add(ms); l.aMean.add(am * 0.7f); l.aMax.add(am * 1.25f + (float) Math.abs(rnd.nextGaussian() * 0.2));
                 if (t % 4 == 0) {
-                    bxs[i] = clamp(bxs[i] + rnd.nextGaussian() * 0.15, -3, 3); bys[i] = clamp(bys[i] + rnd.nextGaussian() * 0.15, -3, 3);
-                    double gx = PX[i][t] + bxs[i] + rnd.nextGaussian() * 0.8, gy = PY[i][t] + bys[i] + rnd.nextGaussian() * 0.8;
-                    double sp = Math.max(0, Math.hypot(PVX[i][t], PVY[i][t]) + rnd.nextGaussian() * 0.15);
-                    float bearing = sp > 0.5 ? (float) ((Math.toDegrees(Math.atan2(PVX[i][t], PVY[i][t])) + rnd.nextGaussian() * 4 + 360) % 360) : Float.NaN;
+                    bxs[i] = clamp(bxs[i] + rnd.nextGaussian() * nz.gpsBiasStep, -nz.gpsBiasMax, nz.gpsBiasMax); bys[i] = clamp(bys[i] + rnd.nextGaussian() * nz.gpsBiasStep, -nz.gpsBiasMax, nz.gpsBiasMax);
+                    double gx = PX[i][t] + bxs[i] + rnd.nextGaussian() * nz.gpsSigma, gy = PY[i][t] + bys[i] + rnd.nextGaussian() * nz.gpsSigma;
+                    double sp = Math.max(0, Math.hypot(PVX[i][t], PVY[i][t]) + rnd.nextGaussian() * nz.speedSigma);
+                    float bearing = sp > 0.5 ? (float) ((Math.toDegrees(Math.atan2(PVX[i][t], PVY[i][t])) + rnd.nextGaussian() * nz.bearingSigma + 360) % 360) : Float.NaN;
                     l.gT.add(ms); l.gLat.add(lat0 + gy / k); l.gLon.add(lon0 + gx / (k * cos));
                     l.gAcc.add((float) (3 + Math.abs(rnd.nextGaussian()))); l.gSpeed.add((float) sp); l.gBearing.add(bearing);
                 }
